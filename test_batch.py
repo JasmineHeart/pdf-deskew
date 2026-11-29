@@ -64,7 +64,7 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(two.name, "同名_已校正 (3).pdf")
             self.assertEqual(existing.read_bytes(), b"keep")
             self.assertEqual(float(PdfReader(first).pages[0].mediabox.width), 200)
-            self.assertGreater(float(PdfReader(two).pages[0].mediabox.width), 200)
+            self.assertEqual(float(PdfReader(two).pages[0].mediabox.width), 200)
             self.assertEqual(len(list(folder.iterdir())), 3)
             reserved = folder / "同名_已校正 (4).pdf"
             three, _ = export_unique(first, folder, [.1], reserved={reserved})

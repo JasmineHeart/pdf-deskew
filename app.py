@@ -19,7 +19,7 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from deskew import (
     Directions, Estimate, MAX_ANGLE, PdfReader, SourceChangedError, analyze_directions,
-    export_pdf, inspect_document, pdfium, render, source_version,
+    corrected_preview, export_pdf, fitted_rotation, inspect_document, pdfium, render, source_version,
 )
 from window_layout import WindowLayout
 
@@ -154,7 +154,7 @@ def read_page(path, index, version):
         try:
             image = render(page, 2000)
             source_version(path, version)
-            return image, page.get_width()
+            return image, page.get_size()
         finally:
             page.close()
 
@@ -166,7 +166,7 @@ class App:
         self.documents = {}
         self.active = None
         self.image = None
-        self.page_width_points = None
+        self.page_size_points = None
         self.corrected_image = None
         self.corrected_angle = None
         self.thumbnails = {}
@@ -484,6 +484,7 @@ class App:
         self.input.bind("<FocusOut>", self.commit_angle)
         self.suggestion = self.label(controls, "", size=12, color=MUTED, justify="left")
         self.suggestion.pack(anchor="w", pady=(self.px(4), 0))
+        self.content_scale = self.label(controls, "", size=12, color=MUTED)
         self.reason = self.label(controls, "", size=12, color=AMBER, wraplength=self.px(150), justify="left")
         page_actions = tk.Frame(controls, bg=SURFACE)
         self.page_actions = page_actions
@@ -1077,7 +1078,7 @@ class App:
 
     def load_preview(self):
         self.image = None
-        self.page_width_points = None
+        self.page_size_points = None
         self.corrected_image = None
         self.loading_page = bool(self.pages) and not self.active.changed
         self.fit()
@@ -1204,10 +1205,11 @@ class App:
     def run_preview(self, job, index):
         def loaded(result):
             if job is self.active and index == self.index:
-                self.image, self.page_width_points = result
+                self.image, self.page_size_points = result
                 self.loading_page = False
                 if index not in job.thumbnails:
                     self.remember_thumbnail(job, index, self.image.copy())
+                self.update_controls(preserve_input=True)
                 self.schedule_paint()
 
         def failed(error):
@@ -1296,6 +1298,12 @@ class App:
             self.suggestion.pack(anchor="w", pady=(self.px(4), 0), before=self.page_actions)
         else:
             self.suggestion.pack_forget()
+        if page and page.angle and not page.blocked and self.image is not None:
+            _, _, scale = fitted_rotation(*self.page_size_points, page.angle)
+            self.content_scale.configure(text=f"内容缩放 {scale:.2%}")
+            self.content_scale.pack(anchor="w", pady=(self.px(4), 0), before=self.page_actions)
+        else:
+            self.content_scale.pack_forget()
         reason = page.blocked if page else ""
         if self.active and self.active.changed:
             reason = "右键文件并重新载入。"
@@ -1477,14 +1485,12 @@ class App:
         part = width / len(modes)
         if self.corrected_image is None or self.corrected_angle != angle:
             self.corrected_angle = angle
-            self.corrected_image = self.image.rotate(
-                angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=WHITE
-            ) if angle else self.image
+            self.corrected_image = corrected_preview(self.image, self.page_size_points, angle)
         correction = self.corrected_image
         reference = self.image if modes == ("原图",) else correction
         margin = self.px(30)
         fit = max(0.01, min((part - margin) / reference.width, (height - margin*2) / reference.height))
-        physical_scale = self.page_width_points * (96 / 72) * self.dp / self.image.width
+        physical_scale = self.page_size_points[0] * (96 / 72) * self.dp / self.image.width
         scale = fit if self.zoom is None else physical_scale * self.zoom
         self.display_zoom = scale / physical_scale
         self.zoom_label.configure(text=f"{self.display_zoom:.0%}")

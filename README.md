@@ -12,7 +12,8 @@ A free, open-source Windows desktop app to automatically deskew scanned PDF page
 - 支持 **±15°** 页内倾斜校正，可按 **0.01°** 手动微调。
 - 提供原图、校正、并排预览，以及可拖动的水平、垂直参考线。
 - 可选择垂直优先或水平优先；文件栏和页面栏可分别调宽、收起。
-- 导出旋转原有页面内容，保留原有图像、矢量和可搜索文字层。
+- 校正后保持每页原尺寸。旋转后的内容按需等比缩入，预览与导出使用相同的比例。
+- 导出保留原有图像、矢量和可搜索文字层。
 - 软件在本地处理文件。
 
 ## 下载和使用
@@ -59,7 +60,7 @@ python -m venv .venv
 
 ## English overview
 
-PDF Deskew corrects tilted pages in scanned PDFs on Windows. Import PDFs, review automatic corrections side by side, adjust the angle if needed, and export new files. Features include batch PDF deskew, horizontal/vertical guides and manual rotation. It preserves existing page content and searchable text where supported; it does not add OCR or correct perspective distortion.
+PDF Deskew corrects tilted pages in scanned PDFs on Windows. Import PDFs, review automatic corrections side by side, adjust the angle if needed, and export new files. Features include batch PDF deskew, horizontal/vertical guides and manual rotation. Rotated content is scaled to fit each page's original dimensions. It preserves existing page content and searchable text where supported; it does not add OCR or correct perspective distortion.
 
 ## 许可证
 

@@ -10,8 +10,9 @@ import cv2
 import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject, RectangleObject
+from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject, NullObject
 
 MAX_ANGLE = 15
 
@@ -353,20 +354,44 @@ def inspect_document(reader):
     return blocked
 
 
+def fitted_rotation(width, height, angle):
+    """Return the rotation coefficients and uniform scale for the original page size."""
+    c, s = cos(radians(angle)), sin(radians(angle))
+    rotated_width = width * abs(c) + height * abs(s)
+    rotated_height = width * abs(s) + height * abs(c)
+    return c, s, min(1.0, width / rotated_width, height / rotated_height)
+
+
+def corrected_preview(image, page_size, angle):
+    if not angle:
+        return image
+    c, s, scale = fitted_rotation(*page_size, angle)
+    # Pillow maps output pixels back to the source, with the y-axis pointing down.
+    # Account for each rendered dimension being rounded independently to pixels.
+    x_density, y_density = image.width / page_size[0], image.height / page_size[1]
+    a = c / scale
+    b = -s / scale * x_density / y_density
+    d = s / scale * y_density / x_density
+    cx, cy = image.width / 2, image.height / 2
+    inverse = (a, b, cx - a * cx - b * cy, d, a, cy - d * cx - a * cy)
+    return image.transform(image.size, Image.Transform.AFFINE, inverse,
+                           resample=Image.Resampling.BICUBIC, fillcolor="white")
+
+
 def rotate_content(writer, page, angle):
-    media = tuple(map(float, page.mediabox))
-    crop = tuple(map(float, page.cropbox))
+    media = page["/MediaBox"]
+    crop = page.get("/CropBox", NullObject()).get_object()
+    media = tuple(map(float, media))
+    crop = media if isinstance(crop, NullObject) else tuple(map(float, crop))
     left, bottom = max(media[0], crop[0]), max(media[1], crop[1])
     right, top = min(media[2], crop[2]), min(media[3], crop[3])
-    if right <= left or top <= bottom:
+    width, height = right - left, top - bottom
+    if width <= 0 or height <= 0:
         raise ValueError("页面可见区域无效。")
-    c, s = cos(radians(angle)), sin(radians(angle))
+    c, s, scale = fitted_rotation(width, height, angle)
+    c, s = c * scale, s * scale
     cx, cy = (left + right) / 2, (bottom + top) / 2
     tx, ty = cx - c * cx + s * cy, cy - s * cx - c * cy
-    corners = [(c * x - s * y + tx, s * x + c * y + ty)
-               for x in (left, right) for y in (bottom, top)]
-    xs, ys = zip(*corners)
-    viewport = (min(xs), min(ys), max(xs), max(ys))
     original = page.raw_get("/Contents") if "/Contents" in page else None
     items = [] if original is None else (
         list(original.get_object()) if isinstance(original.get_object(), ArrayObject) else [original]
@@ -378,22 +403,8 @@ def rotate_content(writer, page, angle):
         return writer._add_object(obj)
 
     matrix = " ".join(f"{v:.12f}" for v in (c, s, -s, c, tx, ty))
-    clip = " ".join(f"{v:.12f}" for v in (left, bottom, right - left, top - bottom))
+    clip = " ".join(f"{v:.12f}" for v in (left, bottom, width, height))
     page[NameObject("/Contents")] = ArrayObject([stream(f"q\n{matrix} cm\n{clip} re W n\n"), *items, stream("\nQ\n")])
-    page.mediabox = RectangleObject(viewport)
-    page.cropbox = RectangleObject(viewport)
-    for name in ("/BleedBox", "/TrimBox", "/ArtBox"):
-        if name in page:
-            # Transform existing print boxes and clip their bounds to the visible page.
-            x0, y0, x1, y1 = map(float, page[name])
-            points = [(c * x - s * y + tx, s * x + c * y + ty)
-                      for x in (x0, x1) for y in (y0, y1)]
-            xx, yy = zip(*points)
-            rect = (max(viewport[0], min(xx)), max(viewport[1], min(yy)),
-                    min(viewport[2], max(xx)), min(viewport[3], max(yy)))
-            page[NameObject(name)] = RectangleObject(
-                rect if rect[0] < rect[2] and rect[1] < rect[3] else viewport
-            )
 
 
 def export_pdf(source, target, angles, *, overwrite=True, version=None):

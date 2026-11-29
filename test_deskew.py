@@ -9,12 +9,13 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pypdf.annotations import Text
-from pypdf.generic import DictionaryObject, Fit, NumberObject
+from pypdf.generic import DictionaryObject, Fit, NumberObject, RectangleObject
 
+from app import read_page
 from deskew import (
-    DecodedStreamObject, NameObject, PdfReader, PdfWriter, RectangleObject,
-    Directions, Estimate, analyze, baseline_angle, export_pdf, inspect_document, pdfium, render,
-    rotate_content, vertical_estimate,
+    DecodedStreamObject, NameObject, PdfReader, PdfWriter,
+    Directions, Estimate, analyze, baseline_angle, corrected_preview, export_pdf, fitted_rotation,
+    inspect_document, pdfium, render, rotate_content, source_version, vertical_estimate,
 )
 
 
@@ -159,6 +160,71 @@ class DeskewTests(unittest.TestCase):
                 self.assertGreater(x1, x0)
                 self.assertLess(abs(y1-y0), 3)
                 self.assertGreater(render(doc[0], 800).width, 0)
+
+    def test_fixed_page_boxes_and_shared_preview_geometry(self):
+        writer = PdfWriter()
+        colors = ("1 0 0", "0 1 0", "0 0 1", "1 0 1")
+        for width, height, crop, rotation in (
+            (601.1, 846, None, 0),
+            (648, 900, (26, 18, 618, 862), 90),
+            (792, 612, (-12, 14, 760, 600), 270),
+        ):
+            page = writer.add_blank_page(width, height)
+            left, bottom, right, top = crop or (0, 0, width, height)
+            if crop:
+                page.cropbox = RectangleObject(crop)
+                page.bleedbox = RectangleObject((14, 12, width - 14, height - 12))
+                page.trimbox = RectangleObject((17, 15, width - 17, height - 15))
+                page.artbox = RectangleObject((35, 33, width - 35, height - 33))
+                page.rotate(rotation)
+            left = max(left, 0)
+            marks = ((left, bottom), (right - 14, bottom), (left, top - 14), (right - 14, top - 14))
+            operations = [f"{color} rg {x} {y} 14 14 re f" for color, (x, y) in zip(colors, marks)]
+            if crop:
+                operations.append(f"0 g {right + 1} {bottom} 10 {top - bottom} re f")
+            stream = DecodedStreamObject()
+            stream.set_data("\n".join(operations).encode("ascii"))
+            page[NameObject("/Contents")] = writer._add_object(stream)
+
+        self.assertAlmostEqual(fitted_rotation(601.1, 846, .4)[2], .990294, places=6)
+        angles = (.4, -15, 12)
+        boxes = ("/MediaBox", "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox", "/Rotate")
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source.pdf"
+            target = Path(directory) / "corrected.pdf"
+            writer.write(source)
+            self.assertEqual(export_pdf(source, target, angles), (3, {}))
+            original, output = PdfReader(source), PdfReader(target)
+            version = source_version(source)
+            with pdfium.PdfDocument(target) as document:
+                for index, angle in enumerate(angles):
+                    with self.subTest(page=index):
+                        for box in boxes:
+                            self.assertEqual(output.pages[index].get(box), original.pages[index].get(box), box)
+                        image, size = read_page(source, index, version)
+                        preview = corrected_preview(image, size, angle)
+                        page = document[index]
+                        try:
+                            self.assertEqual(page.get_size(), size)
+                            exported = render(page, 2000)
+                        finally:
+                            page.close()
+                        self.assertEqual(preview.size, image.size)
+                        self.assertEqual(exported.size, preview.size)
+                        original_pixels, preview_pixels, output_pixels = map(np.asarray, (image, preview, exported))
+                        self.assertFalse(np.any(np.all(output_pixels < 32, axis=2)))
+                        for color in ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 255)):
+                            original_count = None
+                            centers = []
+                            for pixels in (original_pixels, preview_pixels, output_pixels):
+                                low = np.array(color) - 40
+                                high = np.array(color) + 40
+                                points = np.argwhere(np.all((pixels >= low) & (pixels <= high), axis=2))
+                                if original_count is None:
+                                    original_count = len(points)
+                                self.assertGreater(len(points), original_count * .45)
+                                centers.append(points.mean(axis=0))
+                            np.testing.assert_allclose(centers[1], centers[2], atol=1.5)
 
     def test_rejects_encrypted(self):
         writer = PdfWriter()
